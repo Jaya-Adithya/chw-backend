@@ -1,0 +1,89 @@
+{
+  "slug": "prediabetes_execution_constraint_v1",
+  "version": 1,
+  "select_when": {
+    "all": [
+      { "feature": "latest_hba1c", "op": "between", "value": [5.7, 6.4] },
+      { "feature": "primary_constraint", "op": "==", "value": "execution" }
+    ]
+  },
+  "primary_constraint": "execution",
+  "phases": [
+    {
+      "name": "Phase 1 — Foundation",
+      "weeks": [0, 4],
+      "interventions": [
+        { "code": "weekly_coaching", "title": "Weekly health coaching", "category": "behavioral", "frequency": "weekly" },
+        { "code": "sleep_protocol", "title": "Sleep protocol (consistent schedule, wind-down routine)", "category": "physiologic", "target": { "sleep_minutes_avg": 420 } },
+        { "code": "step_increase", "title": "Increase daily steps to 5,200", "category": "physiologic", "target": { "steps_daily_avg": 5200 } },
+        { "code": "magnesium_evening", "title": "Magnesium glycinate, evening", "category": "adjunctive" },
+        { "code": "low_glycemic_nutrition", "title": "Low-glycemic-load nutrition + meal timing", "category": "behavioral" }
+      ]
+    },
+    {
+      "name": "Phase 2 — Pharmacologic + Specialist",
+      "weeks": [4, 12],
+      "interventions": [
+        {
+          "code": "metformin",
+          "title": "Metformin 500 mg",
+          "category": "clinical",
+          "dose": "500mg",
+          "decision_rules": {
+            "week_6": [
+              {
+                "if": { "all": [
+                  { "feature": "hba1c_trend_8w", "op": "<", "value": 0 },
+                  { "feature": "adherence_score", "op": ">=", "value": 0.8 },
+                  { "feature": "side_effects_present", "op": "==", "value": false }
+                ]},
+                "then": { "action": "maintain", "dose": "500mg" }
+              },
+              {
+                "if": { "feature": "adherence_score", "op": "<", "value": 0.8 },
+                "then": { "action": "do_not_escalate", "reason": "address_behavior" }
+              },
+              {
+                "if": { "feature": "side_effects_present", "op": "==", "value": true },
+                "then": { "action": "hold_or_reduce" }
+              }
+            ]
+          }
+        },
+        { "code": "obgyn_consult", "title": "OB/GYN consultation (hormonal evaluation)", "category": "specialist" },
+        { "code": "weekly_coaching", "title": "Continued weekly coaching", "category": "behavioral", "frequency": "weekly" }
+      ]
+    }
+  ],
+  "monitoring": [
+    {
+      "metric": "hba1c", "frequency": "12w", "source": "lab",
+      "target": { "op": "<", "value": 5.7 },
+      "trigger": { "when": { "op": "no_improvement_after_weeks", "value": 12 }, "action": "escalate_therapy" }
+    },
+    {
+      "metric": "metformin_adherence", "frequency": "weekly", "source": "app",
+      "target": { "op": ">=", "value": 0.8 },
+      "trigger": { "when": { "op": "<", "value": 0.8 }, "action": "do_not_escalate;coach" }
+    },
+    {
+      "metric": "sleep_minutes", "frequency": "daily", "source": "wearable",
+      "target": { "op": ">=", "value": 420 },
+      "trigger": { "when": { "op": "<", "value": 360, "window": "7d" }, "action": "prioritize_sleep_intervention" }
+    },
+    {
+      "metric": "hrv_rmssd", "frequency": "daily", "source": "wearable",
+      "trigger": { "when": { "op": "persistent_low", "window": "14d" }, "action": "reinforce_stress_reduction" }
+    },
+    {
+      "metric": "steps_daily_avg", "frequency": "daily", "source": "wearable",
+      "target": { "op": ">=", "value": 5500 },
+      "trigger": { "when": { "op": "declining", "window": "14d" }, "action": "reduce_targets;avoid_escalation" }
+    },
+    {
+      "metric": "adherence_score", "frequency": "weekly", "source": "app",
+      "target": { "op": ">=", "value": 0.7 },
+      "trigger": { "when": { "op": "<", "value": 0.7 }, "action": "intensify_coaching" }
+    }
+  ]
+}

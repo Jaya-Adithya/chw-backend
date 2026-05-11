@@ -1,0 +1,483 @@
+// CENTERED Health for Women — mirrors design §3.
+// All cross-system identity flows through IdentityMapping.
+// External integrations (Athena/Keragon/Spruce) carry source + sourceId
+// uniques to make replay safe.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ────────── identity & access ──────────
+model Practice {
+  id                 String   @id @default(uuid())
+  name               String
+  athenaPracticeId   String?  @unique
+  spruceOrgId        String?
+  createdAt          DateTime @default(now())
+
+  users    User[]
+  patients Patient[]
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String?
+  role         String   // 'patient'|'champion'|'provider'|'admin'
+  status       String   @default("active")
+  practiceId   String?
+  timezone     String   @default("America/New_York")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  practice  Practice? @relation(fields: [practiceId], references: [id])
+  patient   Patient?  @relation("PatientUser")
+  championPatients Patient[] @relation("PatientChampion")
+  providerPatients Patient[] @relation("PatientProvider")
+  identity  IdentityMapping?
+  sessions  Session[]
+  approvedPlans CarePlan[] @relation("ApprovedBy")
+  alertsAssigned Alert[] @relation("AssignedTo")
+  auditEntries AuditLog[]
+  outboundMessages Message[] @relation("Sender")
+
+  @@index([role, practiceId])
+}
+
+model IdentityMapping {
+  userId               String   @id
+  athenaPatientId      String?
+  athenaDepartmentId   String?
+  keragonConnectionId  String?
+  keragonProvider      String?
+  spruceContactId      String?
+  athenaLinkedAt       DateTime?
+  keragonLinkedAt      DateTime?
+  spruceLinkedAt       DateTime?
+  updatedAt            DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([athenaPatientId, athenaDepartmentId])
+  @@index([keragonConnectionId])
+  @@index([spruceContactId])
+}
+
+model Session {
+  id               String   @id @default(uuid())
+  userId           String
+  refreshTokenHash String
+  expiresAt        DateTime
+  createdAt        DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model AuditLog {
+  id           BigInt   @id @default(autoincrement())
+  actorUserId  String?
+  action       String
+  entityType   String
+  entityId     String?
+  before       Json?
+  after        Json?
+  occurredAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id])
+  @@index([entityType, entityId])
+  @@index([occurredAt])
+}
+
+// ────────── patient core ──────────
+model Patient {
+  id                 String   @id @default(uuid())
+  userId             String   @unique
+  demographics       Json
+  intakeCompletedAt  DateTime?
+  primaryProviderId  String?
+  championId         String?
+  practiceId         String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user             User       @relation("PatientUser", fields: [userId], references: [id], onDelete: Cascade)
+  primaryProvider  User?      @relation("PatientProvider", fields: [primaryProviderId], references: [id])
+  champion         User?      @relation("PatientChampion", fields: [championId], references: [id])
+  practice         Practice?  @relation(fields: [practiceId], references: [id])
+
+  observations          ClinicalObservation[]
+  medications           Medication[]
+  appointments          Appointment[]
+  problems              Problem[]
+  wearableSamples       WearableSample[]
+  features              PatientFeature[]
+  checkins              Checkin[]
+  surveys               Survey[]
+  engagementEvents      EngagementEvent[]
+  adherenceEvents       MedicationAdherenceEvent[]
+  carePlans             CarePlan[]
+  alerts                Alert[]
+  conversations         Conversation[]
+
+  @@index([championId])
+  @@index([primaryProviderId])
+}
+
+// ────────── clinical replication (Athena) ──────────
+model ClinicalObservation {
+  id           String   @id @default(uuid())
+  patientId    String
+  source       String   @default("athena")
+  sourceId     String
+  loincCode    String?
+  displayName  String?
+  valueNum     Decimal?
+  valueText    String?
+  unit         String?
+  effectiveAt  DateTime
+  ingestedAt   DateTime @default(now())
+  raw          Json
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([source, sourceId])
+  @@index([patientId, loincCode, effectiveAt])
+}
+
+model Medication {
+  id          String   @id @default(uuid())
+  patientId   String
+  source      String   @default("athena")
+  sourceId    String
+  rxnormCode  String?
+  name        String
+  dose        String?
+  route       String?
+  frequency   String?
+  status      String   @default("active")
+  startDate   DateTime?
+  endDate     DateTime?
+  raw         Json
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([source, sourceId])
+  @@index([patientId, status])
+}
+
+model Appointment {
+  id          String   @id @default(uuid())
+  patientId   String
+  source      String   @default("athena")
+  sourceId    String
+  startsAt    DateTime
+  endsAt      DateTime?
+  status      String
+  encounterId String?
+  raw         Json
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([source, sourceId])
+  @@index([patientId, startsAt])
+}
+
+model Problem {
+  id          String   @id @default(uuid())
+  patientId   String
+  source      String   @default("athena")
+  sourceId    String
+  icd10Code   String?
+  displayName String
+  onsetDate   DateTime?
+  status      String
+  raw         Json
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([source, sourceId])
+}
+
+// ────────── wearables (Keragon) ──────────
+model WearableSample {
+  id           String   @id @default(uuid())
+  patientId    String
+  source       String   @default("keragon")
+  provider     String?
+  metric       String
+  valueNum     Decimal
+  unit         String?
+  bucketStart  DateTime
+  bucketEnd    DateTime
+  ingestedAt   DateTime @default(now())
+  raw          Json?
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([patientId, metric, bucketStart])
+  @@index([patientId, metric, bucketStart])
+}
+
+model PatientFeature {
+  patientId    String
+  featureKey   String
+  valueNum     Decimal?
+  valueText    String?
+  computedAt   DateTime
+  inputsFrom   DateTime?
+  inputsTo     DateTime?
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@id([patientId, featureKey, computedAt])
+  @@index([patientId, featureKey, computedAt])
+}
+
+// ────────── behavioral ──────────
+model Checkin {
+  id            String   @id @default(uuid())
+  patientId     String
+  kind          String
+  schemaVersion Int      @default(1)
+  payload       Json
+  submittedAt   DateTime @default(now())
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  @@index([patientId, submittedAt])
+}
+
+model Survey {
+  id          String   @id @default(uuid())
+  patientId   String
+  templateId  String
+  status      String
+  startedAt   DateTime?
+  completedAt DateTime?
+  payload     Json
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+}
+
+model EngagementEvent {
+  id         String   @id @default(uuid())
+  patientId  String
+  kind       String
+  occurredAt DateTime @default(now())
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  @@index([patientId, occurredAt])
+}
+
+model MedicationAdherenceEvent {
+  id           String   @id @default(uuid())
+  patientId    String
+  medicationId String?
+  expectedAt   DateTime
+  recordedAt   DateTime?
+  status       String   // 'taken','missed','reported','derived'
+  source       String
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  @@index([patientId, expectedAt])
+}
+
+// ────────── care plan ──────────
+model CarePlanTemplate {
+  id        String   @id @default(uuid())
+  slug      String   @unique
+  version   Int
+  rules     Json
+  createdAt DateTime @default(now())
+  enabled   Boolean  @default(true)
+
+  carePlans CarePlan[]
+}
+
+model CarePlan {
+  id                  String   @id @default(uuid())
+  patientId           String
+  templateId          String
+  templateVersion     Int
+  status              String   // 'draft','pending_approval','active','superseded','cancelled'
+  primaryConstraint   String?
+  generatedBy         String   @default("rule_engine_v1")
+  generatedAt         DateTime @default(now())
+  approvedByUserId    String?
+  approvedAt          DateTime?
+  approvalSignatureNote String?
+  activatedAt         DateTime?
+  supersededById      String?
+  rationale           Json?
+
+  patient    Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  template   CarePlanTemplate @relation(fields: [templateId], references: [id])
+  approvedBy User?  @relation("ApprovedBy", fields: [approvedByUserId], references: [id])
+  supersededBy CarePlan? @relation("Supersession", fields: [supersededById], references: [id])
+  supersedes   CarePlan[] @relation("Supersession")
+
+  phases        CarePlanPhase[]
+  interventions CarePlanIntervention[]
+  monitoring    MonitoringMetric[]
+  alerts        Alert[]
+
+  @@index([patientId, status])
+  @@index([status])
+}
+
+model CarePlanPhase {
+  id         String @id @default(uuid())
+  carePlanId String
+  ordinal    Int
+  name       String
+  startsWeek Int
+  endsWeek   Int
+
+  carePlan      CarePlan @relation(fields: [carePlanId], references: [id], onDelete: Cascade)
+  interventions CarePlanIntervention[]
+}
+
+model CarePlanIntervention {
+  id             String   @id @default(uuid())
+  carePlanId     String
+  phaseId        String
+  category       String
+  code           String
+  title          String
+  dose           String?
+  frequency      String?
+  target         Json?
+  status         String   @default("planned")
+  decisionRules  Json?
+
+  carePlan CarePlan      @relation(fields: [carePlanId], references: [id], onDelete: Cascade)
+  phase    CarePlanPhase @relation(fields: [phaseId], references: [id], onDelete: Cascade)
+
+  @@index([carePlanId, status])
+}
+
+// ────────── monitoring & alerts ──────────
+model MonitoringMetric {
+  id          String   @id @default(uuid())
+  carePlanId  String
+  metric      String
+  source      String
+  frequency   String
+  target      Json?
+  triggerRule Json
+  enabled     Boolean  @default(true)
+
+  carePlan CarePlan @relation(fields: [carePlanId], references: [id], onDelete: Cascade)
+  @@index([carePlanId, enabled])
+}
+
+model Alert {
+  id              String   @id @default(uuid())
+  patientId       String
+  carePlanId      String?
+  ruleId          String
+  severity        String   // 'info','warn','critical'
+  title           String
+  summary         String?
+  triggeredAt     DateTime @default(now())
+  triggeredBy     Json
+  status          String   @default("open") // 'open','acknowledged','resolved','snoozed','escalated'
+  assignedTo      String?
+  acknowledgedAt  DateTime?
+  resolvedAt      DateTime?
+  resolutionNote  String?
+
+  patient   Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  carePlan  CarePlan? @relation(fields: [carePlanId], references: [id], onDelete: SetNull)
+  assignee  User?     @relation("AssignedTo", fields: [assignedTo], references: [id])
+
+  @@index([patientId, status])
+  @@index([assignedTo, status])
+  @@index([status, severity])
+}
+
+// ────────── messaging (Spruce metadata) ──────────
+model Conversation {
+  id              String   @id @default(uuid())
+  patientId       String
+  spruceThreadId  String?  @unique
+  channel         String   // 'chat','sms','voice','video'
+  lastMessageAt   DateTime?
+  unreadForPatient Int @default(0)
+  unreadForTeam    Int @default(0)
+  createdAt       DateTime @default(now())
+
+  patient  Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  messages Message[]
+}
+
+model Message {
+  id              String   @id @default(uuid())
+  conversationId  String
+  spruceMessageId String?  @unique
+  clientMessageId String?
+  direction       String   // 'outbound','inbound'
+  senderUserId    String?
+  body            String
+  status          String   @default("queued")
+  sentAt          DateTime?
+  deliveredAt     DateTime?
+  readAt          DateTime?
+  failedAt        DateTime?
+  failureReason   String?
+  rawInbound      Json?
+  createdAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?        @relation("Sender", fields: [senderUserId], references: [id])
+
+  @@unique([conversationId, clientMessageId])
+  @@index([conversationId, createdAt])
+}
+
+// ────────── outbox / idempotency / jobs ──────────
+model DomainEvent {
+  id            BigInt   @id @default(autoincrement())
+  aggregateType String
+  aggregateId   String
+  type          String
+  payload       Json
+  occurredAt    DateTime @default(now())
+  publishedAt   DateTime?
+
+  @@index([publishedAt])
+  @@index([aggregateType, aggregateId])
+}
+
+model WebhookDelivery {
+  id          String   @id @default(uuid())
+  source      String
+  externalId  String
+  signature   String?
+  headers     Json?
+  body        Json
+  receivedAt  DateTime @default(now())
+  processedAt DateTime?
+  status      String   @default("received")
+  error       String?
+
+  @@unique([source, externalId])
+  @@index([status])
+}
+
+model JobRun {
+  id         String   @id @default(uuid())
+  queue      String
+  name       String
+  payload    Json
+  attempts   Int      @default(0)
+  lastError  String?
+  status     String   @default("queued")
+  startedAt  DateTime?
+  finishedAt DateTime?
+}
