@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "../chw-web-app"
+		},
+		{
+			"path": "."
+		},
+		{
+			"path": "../chw-mobile-app"
+		}
+	],
+	"settings": {}
+}
